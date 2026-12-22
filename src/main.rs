@@ -1,37 +1,56 @@
-use std::str;
+use std::{env, io};
 
-mod block;
-mod disk_manager;
-mod lru_replacer;
-mod buffer_cache;
+use storage_engine::append_log::{AppendLog, RecordId};
 
-use block::Block;
-use disk_manager::DiskManager;
-
-fn main() {
-    let mut block1 = Block::new(0);
-    let mut disk = DiskManager::new("database.log");
-
-    block1.insert_row("First thing inserted".as_bytes());
-    block1.insert_row("Second thing inserted".as_bytes());
-    block1.insert_row("Thrid thing inserted".as_bytes());
-
-    disk.write_block(0, &block1.raw_data);
-    drop(block1);
-    println!("Block destroyed in RAM");
-
-    let mut block2 = Block::new(1);
-    block2.raw_data = disk.read_block(0);
-
-    let recovered_bytes = block2.get_row(1).unwrap();
-    let word = str::from_utf8(recovered_bytes).unwrap();
-
-    println!("Recovery data from disk: {}", word);
-
-    let stack_buffer: [u8; 5000] = [0; 5000];
-    let result  = block2.insert_row(&stack_buffer);
-
-    assert_eq!(result, None, "FATAL: Payload accepted while it is greater than the block size");
-    println!("Success: The payload was safely rejected.");
-
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [] => {
+            let mut log = AppendLog::open("database.log")?;
+            let block = log.append_page(&[b"First record", b"Second record"])?;
+            drop(log);
+            let mut log = AppendLog::open("database.log")?;
+            let row = log.get(RecordId {
+                block_id: block,
+                slot_id: 1,
+            })?;
+            let row = row.ok_or_else(|| io::Error::other("demo record is missing"))?;
+            println!("{block}:1 {}", String::from_utf8_lossy(&row));
+        }
+        [command, path, rows @ ..] if command == "append" && !rows.is_empty() => {
+            let rows: Vec<_> = rows.iter().map(|row| row.as_encoded_bytes()).collect();
+            let block = AppendLog::open(path)?.append_page(&rows)?;
+            for slot in 0..rows.len() {
+                println!("{block}:{slot}");
+            }
+        }
+        [command, path, id] if command == "get" => {
+            let (block_id, slot_id) = id
+                .to_str()
+                .and_then(|id| id.split_once(':'))
+                .ok_or("record ID must have the form PAGE:SLOT")?;
+            let id = RecordId {
+                block_id: block_id.parse()?,
+                slot_id: slot_id.parse()?,
+            };
+            let row = AppendLog::open(path)?.get(id)?;
+            let row = row.ok_or("record not found")?;
+            println!("{}", String::from_utf8_lossy(&row));
+        }
+        [command, path] if command == "scan" => {
+            for page in AppendLog::open(path)?.scan_pages()? {
+                let page = page?;
+                for (slot, row) in page.rows().enumerate() {
+                    println!("{}:{slot} {}", page.id(), String::from_utf8_lossy(row));
+                }
+            }
+        }
+        _ => {
+            return Err(
+                "usage: storage_engine [append PATH ROW... | get PATH PAGE:SLOT | scan PATH]"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
 }

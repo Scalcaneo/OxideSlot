@@ -1,52 +1,37 @@
 # OxideSlot
-OxideSlot is a miniature relational database storage engine built from scratch in Rust. This is strictly an educational project designed to explore the low-level mechanics of how databases store, manage, and retrieve data on disk.
 
-The engine is currently being built from the bottom up. The foundational storage layers are complete:
+OxideSlot is an educational Rust storage engine for variable-length records. The first milestone stores records in an append-only file and reads them by page and slot ID or in append order.
 
-### 1. Disk Manager (`disk_manager.rs`)
-Handles the direct physical I/O operations. It manages a raw data file (e.g., `database.log`) and provides a simple interface to read and write fixed-size data blocks (pages) to and from the disk using precise file offsets.
+## Run it
 
-### 2. Slotted Pages (`block.rs`)
-Implements the standard slotted page architecture for variable-length records.
-* **Block Size:** Fixed at 4KB (`4096 bytes`).
-* **Header (24 bytes):** Stores metadata including `block_id`, `slot_count`, and a `free_space_pointer`.
-* **Memory Layout:** The slot array (pointers and lengths) grows dynamically forwards from the end of the header, while the actual row data (payloads) is inserted backwards from the end of the block.
-* **Safety:** Safely rejects payloads that exceed the available contiguous free space.
+Build and test with Rust 1.89 or newer. The project has no external dependencies.
 
-## 🚀 Usage Example
+```sh
+cargo test --locked
+```
 
-```rust
-use block::Block;
-use disk_manager::DiskManager;
-use std::str;
+For a new file, the following commands append two rows to page zero, read its second row, and scan the log.
 
-fn main() {
-    let mut disk = DiskManager::new("database.log");
-    let mut block = Block::new(0);
+```sh
+cargo run --locked -- append example.log "First record" "Second record"
+cargo run --locked -- get example.log 0:1
+cargo run --locked -- scan example.log
+```
 
-    // Insert records (grows from the bottom of the 4KB page)
-    block.insert_row("First record".as_bytes());
-    block.insert_row("Second record".as_bytes());
+The `append` command prints the IDs of the inserted rows. Each call writes a new page, even when the previous page has free space. Run `cargo run --locked` for a demo that appends to `database.log`, reopens it, and reads a record back.
 
-    // Write the formatted page to disk
-    disk.write_block(0, &block.raw_data);
+In Rust, use `AppendLog::append` for one row, `AppendLog::append_page` for a batch, and `AppendLog::get` or `AppendLog::scan_pages` to retrieve data. The library accepts arbitrary bytes. Each batch must fit on one page and a single row can contain at most 4,068 bytes.
 
-    // Read it back into a new block in memory
-    let mut recovered_block = Block::new(1);
-    recovered_block.raw_data = disk.read_block(0);
+## Storage layout
 
-    // Retrieve and decode the data via the slot directory
-    let recovered_bytes = recovered_block.get_row(1).unwrap();
-    println!("Recovered: {}", str::from_utf8(recovered_bytes).unwrap()); 
-    // Output: Recovered: Second record
-}
+- `Block` stores a 24-byte little-endian header with the page ID, slot count, and free-space offset. The rest of the header is reserved. The directory grows forward in four-byte entries, and payloads grow backward from the end of the page.
+- `DiskManager` reads and writes 4 KiB pages at offsets derived from their IDs. It takes an exclusive file lock and syncs each append before reporting success. It rejects files with a partial page and validates page headers and slots when it reads them. Files from the original slotted-page demo use the same layout.
+- `BufferPoolManager` caches reads, tracks pins, and evicts the least recently released unpinned frame. It also supports explicit dirty-page writeback for page-based storage. The append log treats written pages as immutable.
 
-🗺️ Roadmap / Next Steps
+The format targets single-owner use. Checksums, automated crash recovery, transactions, and concurrent access are future work.
 
-    [x] Disk Manager: Raw file I/O and block addressing.
+## Next milestone
 
-    [x] Slotted Pages: Byte-level tuple insertion and retrieval.
+Build a persistent B+ tree index over the log. Store keys and record IDs in leaf pages and separator keys and child page IDs in internal pages. Persist the root page ID, link leaves for range scans, and test splits, root growth, and reopening. Keeping the log as the record store makes it possible to compare index lookups and range queries against sequential scans.
 
-    [ ] Buffer Pool Manager: In-memory caching system to minimize disk I/O, implementing a page replacement policy.
-
-    [ ] B+ Tree Indexing: (Optional/Future) To allow for fast exact-match and range queries.
+Once the index works, try a clustered B+ tree with records in the leaves if the tree should become the primary storage layout.
