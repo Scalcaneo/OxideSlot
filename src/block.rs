@@ -1,8 +1,9 @@
 use std::io;
 
 pub const BLOCK_SIZE: usize = 4096;
-const HEADER_SIZE: usize = 24;
-const SLOT_SIZE: usize = 4;
+pub(crate) const HEADER_SIZE: usize = 24;
+pub(crate) const SLOT_SIZE: usize = 4;
+pub(crate) const MAX_ROW_BYTES: usize = BLOCK_SIZE - HEADER_SIZE - SLOT_SIZE;
 
 const OFFSET_BLOCK_ID: usize = 0;
 const OFFSET_SLOT_COUNT: usize = 8;

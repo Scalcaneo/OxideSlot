@@ -25,6 +25,12 @@ impl AppendLog {
         })
     }
 
+    pub(crate) fn open_wal(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            buffer: BufferPoolManager::new(CACHE_PAGES, DiskManager::open_wal(path)?),
+        })
+    }
+
     pub fn append(&mut self, row: &[u8]) -> io::Result<RecordId> {
         Ok(RecordId {
             block_id: self.append_page(&[row])?,
@@ -66,6 +72,15 @@ impl AppendLog {
     pub fn scan_pages(&mut self) -> io::Result<impl Iterator<Item = io::Result<Block>> + '_> {
         let count = self.buffer.block_count()?;
         Ok((0..count).map(|id| self.with_page(id as u32, Block::clone)))
+    }
+
+    pub(crate) fn newest_pages(
+        &mut self,
+    ) -> io::Result<impl Iterator<Item = io::Result<Block>> + '_> {
+        let count = self.buffer.block_count()?;
+        Ok((0..count)
+            .rev()
+            .map(|id| self.with_page(id as u32, Block::clone)))
     }
 
     fn with_page<T>(&mut self, id: u32, read: impl FnOnce(&Block) -> T) -> io::Result<T> {
